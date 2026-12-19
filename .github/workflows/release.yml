@@ -44,7 +44,7 @@ jobs:
 
       - name: Build with PyInstaller
         run: |
-          poetry run pyinstaller --onefile --name psort --paths src src/main.py
+          poetry run pyinstaller --onefile --name psort --paths src --collect-all pillow_heif src/main.py
 
       - name: Rename artifact
         shell: bash

@@ -1,9 +1,23 @@
-import pytest
-import logging
 import datetime
 import hashlib
+import logging
+import os
+import time
+from pathlib import Path
 from unittest.mock import patch
-from src.utils import setup_logging, calculate_sha256, generate_target_filename
+
+import pytest
+
+from src.utils import (
+    IGNORED_DIR_NAMES,
+    IGNORED_FILE_NAMES,
+    calculate_sha256,
+    generate_target_filename,
+    is_ignored_dir,
+    is_ignored_file,
+    normalize_datetime,
+    setup_logging,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -22,7 +36,7 @@ def reset_logging():
         handler.close()
 
 
-def test_setup_logging_defaults(tmp_path):
+def test_setup_logging_defaults():
     """
     Test setup_logging with default arguments.
     """
@@ -33,7 +47,6 @@ def test_setup_logging_defaults(tmp_path):
         patch("src.utils.Path.mkdir") as mock_mkdir,
         patch("logging.FileHandler") as mock_file_handler,
     ):
-
         mock_datetime.datetime.now.return_value = fixed_date
         mock_instance = mock_file_handler.return_value
         mock_instance.level = logging.NOTSET
@@ -55,7 +68,7 @@ def test_setup_logging_defaults(tmp_path):
 
 def test_setup_logging_custom_paths(tmp_path):
     """
-    Test setup_logging with custom arguments using a temporary directory.
+    Test setup_logging with custom string arguments using a temporary directory.
     """
     custom_dir = tmp_path / "custom_logs"
     custom_prefix = "test_run"
@@ -76,6 +89,16 @@ def test_setup_logging_custom_paths(tmp_path):
         # Check content
         content = log_file.read_text()
         assert "Logging initialized" in content
+
+
+def test_setup_logging_accepts_path(tmp_path):
+    """Test setup_logging accepts a pathlib.Path directly."""
+    custom_dir = tmp_path / "path_logs"
+    log_file = setup_logging(log_dir_name=Path(custom_dir))
+
+    assert custom_dir.exists()
+    assert log_file.parent == custom_dir
+    assert log_file.exists()
 
 
 def test_logging_formatter_config(tmp_path):
@@ -104,17 +127,14 @@ def test_logging_formatter_config(tmp_path):
 
 
 def test_calculate_sha256(tmp_path):
-    """Test SHA256 calculation with a real temp file."""
-    # "hello world" sha256:
-    # b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
-    content = b"hello world"
-    test_file = tmp_path / "test_hash.txt"
-    test_file.write_bytes(content)
+    """Test SHA256 calculation with small and multi-chunk (> 4096 bytes) files."""
+    for content in (b"hello world", b"abcdefgh" * 1024):
+        assert len(content) == 11 or len(content) > 4096
+        test_file = tmp_path / "test_hash.bin"
+        test_file.write_bytes(content)
 
-    expected_hash = hashlib.sha256(content).hexdigest()
-    result = calculate_sha256(test_file)
-
-    assert result == expected_hash
+        expected_hash = hashlib.sha256(content).hexdigest()
+        assert calculate_sha256(test_file) == expected_hash
 
 
 def test_generate_target_filename(tmp_path):
@@ -122,25 +142,30 @@ def test_generate_target_filename(tmp_path):
     test_file = tmp_path / "original.JPG"
     test_file.touch()
 
-    # 1. Mock file size = 123456789 (last 5 digits: 56789)
-    # 2. Date = Sep 02, 2024 12:30
-
     date_taken = datetime.datetime(2024, 9, 2, 12, 30, 0)
 
     with patch("src.utils.Path.stat") as mock_stat:
         mock_stat.return_value.st_size = 123456789
 
-        # We pass the Path object directly,
-        # but the patch applies to the class method
-        # invoked inside the function
         filename = generate_target_filename(test_file, date_taken)
 
-        # Expected: 02Sep2024_1230 + 56789 + .jpg
         assert filename == "02Sep2024_123056789.jpg"
 
 
+def test_generate_target_filename_with_explicit_size(tmp_path):
+    """Passing file_size skips calling Path.stat."""
+    test_file = tmp_path / "original.JPG"
+    date_taken = datetime.datetime(2024, 9, 2, 12, 30, 0)
+
+    with patch("src.utils.Path.stat") as mock_stat:
+        filename = generate_target_filename(test_file, date_taken, file_size=123456789)
+
+    assert filename == "02Sep2024_123056789.jpg"
+    mock_stat.assert_not_called()
+
+
 def test_generate_target_filename_small_size(tmp_path):
-    """Test filename generation with small file size (padded behavior?)."""
+    """Test filename generation with small file size."""
     test_file = tmp_path / "tiny.PNG"
     test_file.touch()
 
@@ -151,5 +176,87 @@ def test_generate_target_filename_small_size(tmp_path):
 
         filename = generate_target_filename(test_file, date_taken)
 
-        # Expected: 01Jan2024_0905 + 42 + .png
         assert filename == "01Jan2024_090542.png"
+
+
+def test_normalize_datetime_naive():
+    """Naive datetime is returned unchanged."""
+    dt = datetime.datetime(2025, 3, 15, 10, 20, 30)
+    result = normalize_datetime(dt)
+    assert result == dt
+    assert result.tzinfo is None
+
+
+def test_normalize_datetime_aware(monkeypatch):
+    """Timezone-aware datetime converts to naive local time (America/New_York EST)."""
+    old_tz = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        aware = datetime.datetime(2027, 1, 1, 1, 30, 0, tzinfo=datetime.timezone.utc)
+        result = normalize_datetime(aware)
+        assert result == datetime.datetime(2026, 12, 31, 20, 30, 0)
+        assert result.tzinfo is None
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("@eaDir", True),
+        ("@eadir", True),
+        ("#recycle", True),
+        ("#RECYCLE", True),
+        (".stfolder", True),
+        (".STFOLDER", True),
+        (".stversions", True),
+        (".hidden", True),
+        ("2025", False),
+        ("Vacation", False),
+        ("photos_eaDir", False),
+    ],
+)
+def test_is_ignored_dir(name: str, expected: bool):
+    assert is_ignored_dir(name) is expected
+
+
+def test_ignored_dir_names_constant():
+    assert IGNORED_DIR_NAMES == frozenset(
+        {"@eadir", "#recycle", ".stfolder", ".stversions"}
+    )
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        (".DS_Store", True),
+        (".ds_store", True),
+        ("Thumbs.db", True),
+        ("THUMBS.DB", True),
+        ("desktop.ini", True),
+        ("Desktop.INI", True),
+        (".stfolder", True),
+        (".stignore", True),
+        (".syncthing.IMG_0001.jpg.tmp", True),
+        ("~syncthing~IMG_0001.jpg.tmp", True),
+        ("~SYNCTHING~photo.heic.tmp", True),
+        ("._IMG_0001.jpg", True),
+        (".hidden.jpg", True),
+        ("IMG_0001.jpg", False),
+        ("syncthing_photo.jpg", False),
+        ("desktop_photo.png", False),
+    ],
+)
+def test_is_ignored_file(name: str, expected: bool):
+    assert is_ignored_file(name) is expected
+
+
+def test_ignored_file_names_constant():
+    assert IGNORED_FILE_NAMES == frozenset(
+        {".ds_store", "thumbs.db", "desktop.ini", ".stfolder", ".stignore"}
+    )
