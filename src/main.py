@@ -6,8 +6,7 @@ from src.processor import SyncConfig, process_media
 from src.utils import setup_logging
 
 
-def parse_args():
-
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="psort: Organize photos and videos by date metadata."
     )
@@ -48,20 +47,52 @@ def parse_args():
         help="Directory to move duplicates to (only used in 'move' mode).",
     )
 
+    parser.add_argument(
+        "--before-current-month",
+        action="store_true",
+        help=(
+            "Only process files whose max(metadata date, mtime) is before "
+            "the first day of the current month."
+        ),
+    )
+
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=Path("psort_logs"),
+        help="Directory to write log files (default: ./psort_logs).",
+    )
+
     return parser.parse_args()
 
 
-def main():
+def main() -> None:
     args = parse_args()
 
     # 1. Setup Logging
-    # We use the destination parent or current dir for logs if dest doesn't exist yet
-    log_file = setup_logging(log_dir_name="psort_logs")
+    try:
+        log_file = setup_logging(log_dir_name=args.log_dir)
+    except OSError as e:
+        print(f"Error: Failed to initialize logging in '{args.log_dir}': {e}")
+        sys.exit(1)
     print(f"Log file created at: {log_file}")
 
     # 2. Validate Paths
     if not args.source.exists():
         print(f"Error: Source directory '{args.source}' does not exist.")
+        sys.exit(1)
+    if not args.source.is_dir():
+        print(f"Error: Source path '{args.source}' is not a directory.")
+        sys.exit(1)
+
+    src_resolved = args.source.resolve()
+    dest_resolved = args.destination.resolve()
+    dup_resolved = args.duplicates_dir.resolve() if args.duplicates_dir else None
+    if src_resolved == dest_resolved:
+        print("Error: Source and destination directories must not be the same.")
+        sys.exit(1)
+    if dup_resolved is not None and src_resolved == dup_resolved:
+        print("Error: Source and duplicates directories must not be the same.")
         sys.exit(1)
 
     # 3. Create Configuration
@@ -71,6 +102,7 @@ def main():
         mode=args.mode,
         dry_run=args.dry_run,
         duplicates_dir=args.duplicates_dir,
+        before_current_month=args.before_current_month,
     )
 
     # 4. Run Processor
