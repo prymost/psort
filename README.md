@@ -15,7 +15,7 @@ The script scans a source folder and organizes media into a structure like `Dest
 - **Built-in Ignore Filters**: Automatically skips and leaves untouched:
   - Directories: `@eaDir`, `#recycle`, `.stfolder`, `.stversions`, and any dot-prefixed directory (as well as symlinks and nested `--destination` / `--duplicates-dir` directories).
   - Files: `.DS_Store`, `Thumbs.db`, `desktop.ini`, `.stfolder`, `.stignore`, `.syncthing.*.tmp`, `~syncthing~*`, and any dot-prefixed file (such as `._*` AppleDouble files) or symlink.
-- **Age Cutoff (`--before-current-month`)**: Only processes files where `max(sort_date, mtime)` is strictly before `YYYY-MM-01 00:00:00` of the current month (in January, this rolls over cleanly to include through December 31 `23:59:59` of the previous year). Using `max(sort_date, mtime)` prevents recently modified or transferred files with old EXIF dates from being moved prematurely.
+- **Age Cutoff (`--older-than-days DAYS`)**: Only processes files where `max(sort_date, mtime)` is strictly before `now - timedelta(days=DAYS)` (`DAYS >= 1`). Using `max(sort_date, mtime)` prevents recently modified or transferred files with old EXIF dates from being moved prematurely.
 - **Duplicates**: If two files are identical (checked via file size then SHA-256), it skips them in `copy` mode, or moves them to `--duplicates-dir` (renaming with a SHA-256 suffix on name collisions so nothing is overwritten) / deletes the source in `move` mode. Running with `--source` equal to `--destination` or `--duplicates-dir` is refused to prevent self-overwrite or self-deletion.
 - **Collisions**: If two different files have the same generated name, it appends a short SHA-256 prefix (4 chars, escalating to 8, 16, or 64 if needed) so nothing is overwritten. Re-running against an already-suffixed identical file deduplicates idempotently.
 - **Safety**: Includes a `--dry-run` flag to see what would happen before any files are actually touched.
@@ -36,7 +36,7 @@ Intended to remain stable across future implementations (including a drop-in Rus
 | `--mode` | `-m` | `copy` \| `move` | `copy` | Operation mode: copy files or move them out of source. |
 | `--dry-run` | | Flag | `false` | Simulate operations without modifying files or creating destination folders. |
 | `--duplicates-dir` | | Path | `None` | Move identical duplicates here (used only in `move` mode; otherwise deleted). |
-| `--before-current-month` | | Flag | `false` | Process only files where `max(sort_date, mtime) < first_day_of_current_month 00:00:00`. |
+| `--older-than-days` | | `int >= 1` | `None` | Process only files where `max(sort_date, mtime) < now - timedelta(days=DAYS)`. |
 | `--log-dir` | | Path | `./psort_logs` | Directory where timestamped `psort_MM-DD-YYYY_HHMMSS.log` files are written. |
 
 ### Exit Codes
@@ -133,9 +133,9 @@ Moves files instead of copying. If a duplicate is found, it's moved to a separat
 psort -s ./input_folder -d ./organized_photos --mode move --duplicates-dir ./duplicates
 ```
 
-**Monthly batch run (only prior months, custom log dir):**
+**Scheduled batch run (only files older than 14 days, custom log dir):**
 ```bash
-psort -s ./inbox -d ./library --mode move --before-current-month --log-dir /var/log/psort
+psort -s ./inbox -d ./library --mode move --older-than-days 14 --log-dir /var/log/psort
 ```
 
 ### Running from Source

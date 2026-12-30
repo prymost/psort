@@ -575,31 +575,40 @@ def test_symlinks_are_skipped(source_dir: Path, dest_dir: Path, tmp_path: Path):
     assert seen == [real_file]
 
 
-def test_before_current_month_january_rollover_and_mtime_guard(
-    source_dir: Path, dest_dir: Path
-):
+def test_older_than_days_cutoff_and_mtime_guard(source_dir: Path, dest_dir: Path):
     """
-    With reference_time=2027-01-15:
-    - 2026-12-31 23:59:59 (EXIF and mtime) -> moved to 2026/12
-    - 2027-01-01 00:00:00 (cutoff boundary) -> skipped
+    With reference_time=2027-01-15 14:00:00 and older_than_days=14
+    (cutoff 2027-01-01 14:00:00):
+    - 2027-01-01 13:59:59 (EXIF and mtime) -> moved to 2027/01
+    - 2026-12-20 10:00:00 (cross-year rollover) -> moved to 2026/12
+    - 2027-01-01 14:00:00 (exact cutoff) -> skipped (mtime short-circuit)
     - 2026-06-01 EXIF with 2027-01-05 mtime -> skipped (mtime short-circuit)
     - 2027-01-05 EXIF with 2026-06-01 mtime -> skipped (effective date guard)
     """
-    dec_file = source_dir / "dec.jpg"
-    jan_file = source_dir / "jan.jpg"
+    just_old = source_dir / "just_old.jpg"
+    prev_year = source_dir / "prev_year.jpg"
+    exact_cutoff = source_dir / "exact_cutoff.jpg"
     old_exif_new_mtime = source_dir / "touched.jpg"
     new_exif_old_mtime = source_dir / "future_exif.jpg"
-    for f in (dec_file, jan_file, old_exif_new_mtime, new_exif_old_mtime):
+    for f in (
+        just_old,
+        prev_year,
+        exact_cutoff,
+        old_exif_new_mtime,
+        new_exif_old_mtime,
+    ):
         f.write_bytes(b"x")
 
     dates = {
-        dec_file: datetime.datetime(2026, 12, 31, 23, 59, 59),
-        jan_file: datetime.datetime(2027, 1, 1, 0, 0, 0),
+        just_old: datetime.datetime(2027, 1, 1, 13, 59, 59),
+        prev_year: datetime.datetime(2026, 12, 20, 10, 0, 0),
+        exact_cutoff: datetime.datetime(2027, 1, 1, 14, 0, 0),
         old_exif_new_mtime: datetime.datetime(2026, 6, 1, 12, 0, 0),
         new_exif_old_mtime: datetime.datetime(2027, 1, 5, 8, 0, 0),
     }
-    _set_mtime(dec_file, datetime.datetime(2026, 12, 31, 23, 59, 59))
-    _set_mtime(jan_file, datetime.datetime(2027, 1, 1, 0, 0, 0))
+    _set_mtime(just_old, datetime.datetime(2027, 1, 1, 13, 59, 59))
+    _set_mtime(prev_year, datetime.datetime(2026, 12, 20, 10, 0, 0))
+    _set_mtime(exact_cutoff, datetime.datetime(2027, 1, 1, 14, 0, 0))
     _set_mtime(old_exif_new_mtime, datetime.datetime(2027, 1, 5, 8, 0, 0))
     _set_mtime(new_exif_old_mtime, datetime.datetime(2026, 6, 1, 12, 0, 0))
 
@@ -614,45 +623,49 @@ def test_before_current_month_january_rollover_and_mtime_guard(
             source_dir=source_dir,
             dest_dir=dest_dir,
             mode="move",
-            before_current_month=True,
+            older_than_days=14,
             reference_time=datetime.datetime(2027, 1, 15, 14, 0, 0),
         )
         process_media(config)
 
-    assert not dec_file.exists()
-    assert len(list((dest_dir / "2026" / "12").glob("31Dec2026_2359*.jpg"))) == 1
-    assert jan_file.exists()
+    assert not just_old.exists()
+    assert len(list((dest_dir / "2027" / "01").glob("01Jan2027_1359*.jpg"))) == 1
+    assert not prev_year.exists()
+    assert len(list((dest_dir / "2026" / "12").glob("20Dec2026_1000*.jpg"))) == 1
+    assert exact_cutoff.exists()
     assert old_exif_new_mtime.exists()
     assert new_exif_old_mtime.exists()
     # mtime >= cutoff_date short-circuits before calling get_media_date
-    assert jan_file not in queried
+    assert exact_cutoff not in queried
     assert old_exif_new_mtime not in queried
-    assert dec_file in queried
+    assert just_old in queried
+    assert prev_year in queried
     assert new_exif_old_mtime in queried
 
 
-def test_before_current_month_aware_reference_time_month_boundary(
+def test_older_than_days_aware_reference_time_tz_conversion(
     source_dir: Path, dest_dir: Path, monkeypatch
 ):
-    """Aware UTC reference_time crossing month boundary converts to local TZ."""
+    """Aware UTC reference_time converts to local TZ before subtracting days."""
     old_tz = os.environ.get("TZ")
     monkeypatch.setenv("TZ", "America/New_York")
     time.tzset()
     try:
-        # 2027-01-01 01:30:00 UTC == 2026-12-31 20:30:00 EST -> cutoff 2026-12-01
-        nov_file = source_dir / "nov.jpg"
-        dec_file = source_dir / "dec.jpg"
-        nov_file.write_bytes(b"n")
-        dec_file.write_bytes(b"d")
-        _set_mtime(nov_file, datetime.datetime(2026, 11, 30, 23, 59, 0))
-        _set_mtime(dec_file, datetime.datetime(2026, 12, 1, 0, 0, 0))
+        # 2027-01-15 01:30:00 UTC == 2027-01-14 20:30:00 EST
+        # -> cutoff 2026-12-31 20:30:00 EST
+        before_file = source_dir / "before.jpg"
+        exact_file = source_dir / "exact.jpg"
+        before_file.write_bytes(b"b")
+        exact_file.write_bytes(b"e")
+        _set_mtime(before_file, datetime.datetime(2026, 12, 31, 20, 29, 59))
+        _set_mtime(exact_file, datetime.datetime(2026, 12, 31, 20, 30, 0))
 
         dates = {
-            nov_file: datetime.datetime(2026, 11, 30, 23, 59, 0),
-            dec_file: datetime.datetime(2026, 12, 1, 0, 0, 0),
+            before_file: datetime.datetime(2026, 12, 31, 20, 29, 59),
+            exact_file: datetime.datetime(2026, 12, 31, 20, 30, 0),
         }
         aware_ref = datetime.datetime(
-            2027, 1, 1, 1, 30, 0, tzinfo=datetime.timezone.utc
+            2027, 1, 15, 1, 30, 0, tzinfo=datetime.timezone.utc
         )
         with patch("src.processor.get_media_date", side_effect=lambda p: dates[p]):
             process_media(
@@ -660,14 +673,14 @@ def test_before_current_month_aware_reference_time_month_boundary(
                     source_dir=source_dir,
                     dest_dir=dest_dir,
                     mode="move",
-                    before_current_month=True,
+                    older_than_days=14,
                     reference_time=aware_ref,
                 )
             )
 
-        assert not nov_file.exists()
-        assert len(list((dest_dir / "2026" / "11").glob("30Nov2026_2359*.jpg"))) == 1
-        assert dec_file.exists()
+        assert not before_file.exists()
+        assert len(list((dest_dir / "2026" / "12").glob("31Dec2026_2029*.jpg"))) == 1
+        assert exact_file.exists()
     finally:
         if old_tz is None:
             os.environ.pop("TZ", None)
@@ -676,30 +689,92 @@ def test_before_current_month_aware_reference_time_month_boundary(
         time.tzset()
 
 
-def test_before_current_month_exact_cutoff_date_with_old_mtime_skipped(
+def test_older_than_days_exact_cutoff_date_with_old_mtime_skipped(
     source_dir: Path, dest_dir: Path
 ):
-    """date_taken == 2027-01-01 00:00:00 with mtime < 2027-01-01 is skipped."""
+    """date_taken == cutoff_date with mtime < cutoff_date is skipped."""
     boundary = source_dir / "boundary.jpg"
     boundary.write_bytes(b"b")
     _set_mtime(boundary, datetime.datetime(2026, 12, 15, 10, 0, 0))
 
     with patch(
         "src.processor.get_media_date",
-        return_value=datetime.datetime(2027, 1, 1, 0, 0, 0),
+        return_value=datetime.datetime(2027, 1, 1, 12, 0, 0),
     ):
         process_media(
             SyncConfig(
                 source_dir=source_dir,
                 dest_dir=dest_dir,
                 mode="move",
-                before_current_month=True,
+                older_than_days=14,
                 reference_time=datetime.datetime(2027, 1, 15, 12, 0, 0),
             )
         )
 
     assert boundary.exists()
     assert list(dest_dir.rglob("*")) == []
+
+
+@pytest.mark.parametrize("bad_days", [0, -1, True, False, "14"])
+def test_sync_config_rejects_invalid_older_than_days(
+    source_dir: Path, dest_dir: Path, bad_days
+):
+    """SyncConfig validates older_than_days is a positive non-bool int."""
+    with pytest.raises(ValueError, match="older_than_days must be a positive integer"):
+        SyncConfig(source_dir=source_dir, dest_dir=dest_dir, older_than_days=bad_days)
+
+
+def test_older_than_days_minimum_valid_boundary_and_cutoff_log(
+    source_dir: Path, dest_dir: Path, caplog
+):
+    """older_than_days=1 is accepted, enforces 1-day cutoff, and logs run cutoff."""
+    ref = datetime.datetime(2027, 1, 15, 12, 0, 0)
+    expected_cutoff = datetime.datetime(2027, 1, 14, 12, 0, 0)
+
+    older = source_dir / "older.jpg"
+    exact = source_dir / "exact.jpg"
+    older.write_bytes(b"o")
+    exact.write_bytes(b"e")
+    older_dt = datetime.datetime(2027, 1, 14, 11, 59, 59)
+    exact_dt = datetime.datetime(2027, 1, 14, 12, 0, 0)
+    _set_mtime(older, older_dt)
+    _set_mtime(exact, exact_dt)
+
+    dates = {older: older_dt, exact: exact_dt}
+    with (
+        caplog.at_level(logging.INFO),
+        patch("src.processor.get_media_date", side_effect=lambda p: dates[p]),
+    ):
+        process_media(
+            SyncConfig(
+                source_dir=source_dir,
+                dest_dir=dest_dir,
+                mode="move",
+                older_than_days=1,
+                reference_time=ref,
+            )
+        )
+
+    assert not older.exists()
+    assert len(list((dest_dir / "2027" / "01").glob("14Jan2027_1159*.jpg"))) == 1
+    assert exact.exists()
+    assert any(
+        f"Age cutoff: older than 1 day(s) (before {expected_cutoff})" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_older_than_days_overflow_raises_value_error(source_dir: Path, dest_dir: Path):
+    """Excessively large older_than_days raises ValueError in process_media."""
+    with pytest.raises(ValueError, match="too large"):
+        process_media(
+            SyncConfig(
+                source_dir=source_dir,
+                dest_dir=dest_dir,
+                older_than_days=10**9,
+                reference_time=datetime.datetime(2027, 1, 15, 12, 0, 0),
+            )
+        )
 
 
 def test_process_media_logs_walk_error(source_dir: Path, dest_dir: Path, caplog):
