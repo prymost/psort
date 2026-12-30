@@ -74,8 +74,8 @@ def parse_args() -> argparse.Namespace:
         default=None,
         metavar="DAYS",
         help=(
-            "Only process files whose max(metadata date, mtime) is older "
-            "than DAYS days (>= 1) before the current time."
+            "Only process files where max(sort_date, mtime) is strictly before "
+            "now - timedelta(days=DAYS) (DAYS >= 1)."
         ),
     )
 

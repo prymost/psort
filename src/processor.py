@@ -87,6 +87,10 @@ def process_media(config: SyncConfig) -> None:
             raise ValueError(
                 f"older_than_days={config.older_than_days} is too large"
             ) from e
+        logging.info(
+            f"Age cutoff: older than {config.older_than_days} day(s) "
+            f"(before {cutoff_date})"
+        )
 
     excluded_dirs = {
         d

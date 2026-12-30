@@ -724,6 +724,46 @@ def test_sync_config_rejects_invalid_older_than_days(
         SyncConfig(source_dir=source_dir, dest_dir=dest_dir, older_than_days=bad_days)
 
 
+def test_older_than_days_minimum_valid_boundary_and_cutoff_log(
+    source_dir: Path, dest_dir: Path, caplog
+):
+    """older_than_days=1 is accepted, enforces 1-day cutoff, and logs run cutoff."""
+    ref = datetime.datetime(2027, 1, 15, 12, 0, 0)
+    expected_cutoff = datetime.datetime(2027, 1, 14, 12, 0, 0)
+
+    older = source_dir / "older.jpg"
+    exact = source_dir / "exact.jpg"
+    older.write_bytes(b"o")
+    exact.write_bytes(b"e")
+    older_dt = datetime.datetime(2027, 1, 14, 11, 59, 59)
+    exact_dt = datetime.datetime(2027, 1, 14, 12, 0, 0)
+    _set_mtime(older, older_dt)
+    _set_mtime(exact, exact_dt)
+
+    dates = {older: older_dt, exact: exact_dt}
+    with (
+        caplog.at_level(logging.INFO),
+        patch("src.processor.get_media_date", side_effect=lambda p: dates[p]),
+    ):
+        process_media(
+            SyncConfig(
+                source_dir=source_dir,
+                dest_dir=dest_dir,
+                mode="move",
+                older_than_days=1,
+                reference_time=ref,
+            )
+        )
+
+    assert not older.exists()
+    assert len(list((dest_dir / "2027" / "01").glob("14Jan2027_1159*.jpg"))) == 1
+    assert exact.exists()
+    assert any(
+        f"Age cutoff: older than 1 day(s) (before {expected_cutoff})" in rec.message
+        for rec in caplog.records
+    )
+
+
 def test_older_than_days_overflow_raises_value_error(source_dir: Path, dest_dir: Path):
     """Excessively large older_than_days raises ValueError in process_media."""
     with pytest.raises(ValueError, match="too large"):

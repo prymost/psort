@@ -50,6 +50,14 @@ def test_parse_args_defaults():
         assert args.log_dir == Path("psort_logs")
 
 
+def test_parse_args_accepts_min_older_than_days():
+    """Minimum valid --older-than-days value (1) is accepted."""
+    cli_args = ["prog", "-s", "/src", "-d", "/dest", "--older-than-days", "1"]
+    with patch.object(sys, "argv", cli_args):
+        args = parse_args()
+        assert args.older_than_days == 1
+
+
 @pytest.mark.parametrize("bad_value", ["0", "-5", "abc", "1000000", "1000000000"])
 def test_parse_args_rejects_invalid_older_than_days(bad_value: str):
     """Invalid --older-than-days values exit with argparse usage error code 2."""
@@ -249,8 +257,8 @@ def test_e2e_older_than_days_and_custom_log_dir(tmp_path: Path, monkeypatch, cap
     log_dir = tmp_path / "custom_logs"
 
     now = datetime.datetime.now()
-    old_dt = (now - datetime.timedelta(days=30)).replace(microsecond=0)
-    recent_dt = (now - datetime.timedelta(days=1)).replace(microsecond=0)
+    old_dt = (now - datetime.timedelta(days=15)).replace(microsecond=0)
+    recent_dt = (now - datetime.timedelta(days=13)).replace(microsecond=0)
 
     old_file = source / "old.jpg"
     create_test_image(old_file, old_dt.strftime("%Y:%m:%d %H:%M:%S"))
