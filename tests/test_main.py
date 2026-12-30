@@ -23,7 +23,8 @@ def test_parse_args():
         "move",
         "--duplicates-dir",
         "/dups",
-        "--before-current-month",
+        "--older-than-days",
+        "14",
         "--log-dir",
         "/custom/logs",
     ]
@@ -34,7 +35,7 @@ def test_parse_args():
         assert args.dry_run is True
         assert args.mode == "move"
         assert args.duplicates_dir == Path("/dups")
-        assert args.before_current_month is True
+        assert args.older_than_days == 14
         assert args.log_dir == Path("/custom/logs")
 
 
@@ -45,8 +46,27 @@ def test_parse_args_defaults():
         assert args.mode == "copy"
         assert args.dry_run is False
         assert args.duplicates_dir is None
-        assert args.before_current_month is False
+        assert args.older_than_days is None
         assert args.log_dir == Path("psort_logs")
+
+
+@pytest.mark.parametrize("bad_value", ["0", "-5", "abc", "1000000", "1000000000"])
+def test_parse_args_rejects_invalid_older_than_days(bad_value: str):
+    """Invalid --older-than-days values exit with argparse usage error code 2."""
+    cli_args = ["prog", "-s", "/src", "-d", "/dest", "--older-than-days", bad_value]
+    with patch.object(sys, "argv", cli_args):
+        with pytest.raises(SystemExit) as excinfo:
+            parse_args()
+        assert excinfo.value.code == 2
+
+
+def test_parse_args_rejects_removed_before_current_month():
+    """Removed --before-current-month flag exits with argparse usage error code 2."""
+    cli_args = ["prog", "-s", "/src", "-d", "/dest", "--before-current-month"]
+    with patch.object(sys, "argv", cli_args):
+        with pytest.raises(SystemExit) as excinfo:
+            parse_args()
+        assert excinfo.value.code == 2
 
 
 def create_test_image(path: Path, date_str: str) -> None:
@@ -216,10 +236,8 @@ def test_e2e_dry_run(tmp_path: Path, capsys):
     assert src_file.exists()
 
 
-def test_e2e_before_current_month_and_custom_log_dir(
-    tmp_path: Path, monkeypatch, capsys
-):
-    """E2E test for --before-current-month and --log-dir not writing ./psort_logs."""
+def test_e2e_older_than_days_and_custom_log_dir(tmp_path: Path, monkeypatch, capsys):
+    """E2E test for --older-than-days and --log-dir not writing ./psort_logs."""
     workdir = tmp_path / "cwd"
     workdir.mkdir()
     monkeypatch.chdir(workdir)
@@ -230,15 +248,19 @@ def test_e2e_before_current_month_and_custom_log_dir(
     dest.mkdir()
     log_dir = tmp_path / "custom_logs"
 
+    now = datetime.datetime.now()
+    old_dt = (now - datetime.timedelta(days=30)).replace(microsecond=0)
+    recent_dt = (now - datetime.timedelta(days=1)).replace(microsecond=0)
+
     old_file = source / "old.jpg"
-    create_test_image(old_file, "2020:03:10 11:22:00")
-    old_ts = datetime.datetime(2020, 3, 10, 11, 22, 0).timestamp()
+    create_test_image(old_file, old_dt.strftime("%Y:%m:%d %H:%M:%S"))
+    old_ts = old_dt.timestamp()
     os.utime(old_file, (old_ts, old_ts))
 
-    now = datetime.datetime.now()
-    curr_str = now.strftime("%Y:%m:01 00:00:00")
-    curr_file = source / "current.jpg"
-    create_test_image(curr_file, curr_str)
+    recent_file = source / "recent.jpg"
+    create_test_image(recent_file, recent_dt.strftime("%Y:%m:%d %H:%M:%S"))
+    recent_ts = recent_dt.timestamp()
+    os.utime(recent_file, (recent_ts, recent_ts))
 
     cli_args = [
         "prog",
@@ -248,7 +270,8 @@ def test_e2e_before_current_month_and_custom_log_dir(
         str(dest),
         "--mode",
         "move",
-        "--before-current-month",
+        "--older-than-days",
+        "14",
         "--log-dir",
         str(log_dir),
     ]
@@ -259,8 +282,10 @@ def test_e2e_before_current_month_and_custom_log_dir(
     captured = capsys.readouterr()
     assert "Processing complete" in captured.out
     assert not old_file.exists()
-    assert len(list((dest / "2020" / "03").glob("10Mar2020_1122*.jpg"))) == 1
-    assert curr_file.exists()
+    expected_dir = dest / old_dt.strftime("%Y") / old_dt.strftime("%m")
+    expected_prefix = old_dt.strftime("%d%b%Y_%H%M")
+    assert len(list(expected_dir.glob(f"{expected_prefix}*.jpg"))) == 1
+    assert recent_file.exists()
     assert list(log_dir.glob("psort_*.log"))
     assert not (workdir / "psort_logs").exists()
 

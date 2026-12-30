@@ -1,9 +1,30 @@
 import argparse
+import datetime
 import sys
 from pathlib import Path
 
 from src.processor import SyncConfig, process_media
 from src.utils import setup_logging
+
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(
+            f"invalid positive int value: '{value}'"
+        ) from e
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(
+            f"must be a positive integer (>= 1), got {parsed}"
+        )
+    try:
+        datetime.datetime.now() - datetime.timedelta(days=parsed)
+    except OverflowError as e:
+        raise argparse.ArgumentTypeError(
+            f"value {parsed} is too large for a valid date range"
+        ) from e
+    return parsed
 
 
 def parse_args() -> argparse.Namespace:
@@ -48,11 +69,13 @@ def parse_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
-        "--before-current-month",
-        action="store_true",
+        "--older-than-days",
+        type=_positive_int,
+        default=None,
+        metavar="DAYS",
         help=(
-            "Only process files whose max(metadata date, mtime) is before "
-            "the first day of the current month."
+            "Only process files whose max(metadata date, mtime) is older "
+            "than DAYS days (>= 1) before the current time."
         ),
     )
 
@@ -102,7 +125,7 @@ def main() -> None:
         mode=args.mode,
         dry_run=args.dry_run,
         duplicates_dir=args.duplicates_dir,
-        before_current_month=args.before_current_month,
+        older_than_days=args.older_than_days,
     )
 
     # 4. Run Processor

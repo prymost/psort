@@ -28,10 +28,18 @@ class SyncConfig:
     mode: str = "copy"
     dry_run: bool = False
     duplicates_dir: Optional[Path] = None
-    before_current_month: bool = False
+    older_than_days: Optional[int] = None
     reference_time: Optional[datetime.datetime] = None
 
     valid_extensions: frozenset[str] = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+
+    def __post_init__(self) -> None:
+        if self.older_than_days is not None and (
+            isinstance(self.older_than_days, bool)
+            or not isinstance(self.older_than_days, int)
+            or self.older_than_days < 1
+        ):
+            raise ValueError("older_than_days must be a positive integer (>= 1)")
 
 
 def _log_walk_error(err: OSError) -> None:
@@ -67,13 +75,18 @@ def process_media(config: SyncConfig) -> None:
         return
 
     cutoff_date: Optional[datetime.datetime] = None
-    if config.before_current_month:
+    if config.older_than_days is not None:
         now = (
             normalize_datetime(config.reference_time)
             if config.reference_time is not None
             else datetime.datetime.now()
         )
-        cutoff_date = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        try:
+            cutoff_date = now - datetime.timedelta(days=config.older_than_days)
+        except OverflowError as e:
+            raise ValueError(
+                f"older_than_days={config.older_than_days} is too large"
+            ) from e
 
     excluded_dirs = {
         d
